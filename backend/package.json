@@ -6,7 +6,8 @@
   "scripts": {
     "test": "tsx --test src/services/workflowProgress.test.ts",
     "dev": "tsx watch src/index.ts",
-    "seed": "tsx src/seed.ts"
+    "seed": "tsx src/seed.ts",
+    "reset:projects": "tsx src/resetProjectData.ts"
   },
   "keywords": [],
   "author": "",
