@@ -86,8 +86,8 @@ export const detectAttentionItems = (
     }
   });
 
-  // 5. Inactive Members
-  members.forEach(m => {
+  // 5. Inactive Members (only when a group project exists)
+  if (groupProject?.id) members.forEach(m => {
     const part = participationMap[m.id];
     if (part && !part.active) {
       const daysInactive = part.lastActivityAt 
