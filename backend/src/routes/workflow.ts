@@ -40,7 +40,7 @@ workflowRouter.get('/',handle(async(req,res)=>{
  res.json({cycle,members:visibleMembers,cycles,projects:projects.map(clean)});
 }));
 workflowRouter.post('/cycles',handle(async(req,res)=>{
- const u=req.user;ensure(u.role==='team_lead','Only the team lead can create cycles',403);
+ const u=req.user;ensure(admin(u),'Only the lead or co-lead can create cycles',403);
  const b=req.body||{};const month=text(b.month,'Month',7);ensure(/^\d{4}-(0[1-9]|1[0-2])$/.test(month),'Invalid month');
  ensure(Array.isArray(b.deadlines)&&b.deadlines.length===4,'Four individual deadlines are required');
  const dates=b.deadlines.map((v:any)=>{ensure(typeof v==='string'&&v.startsWith(month+'-'),'Individual deadlines must be in the cycle month');return deadline(v);});
@@ -62,8 +62,53 @@ workflowRouter.post('/cycles',handle(async(req,res)=>{
   audit(tx,u,{id:cycleRef.id,cycleId:cycleRef.id},'CYCLE_CREATED',{memberCount:members.length});return {id:cycleRef.id,assignments:members.length*4};
  });res.status(201).json(result);
 }));
+// Publish one common individual slot without creating the other three.
+workflowRouter.post('/slots',handle(async(req,res)=>{
+ const u=req.user;ensure(admin(u),'Only the lead or co-lead can create project slots',403);
+ const b=req.body||{},slot=Number(b.slot);
+ ensure(Number.isInteger(slot)&&slot>=1&&slot<=4,'Choose Project 01 through Project 04');
+ const month=text(b.month,'Month',7);ensure(/^\d{4}-(0[1-9]|1[0-2])$/.test(month),'Invalid month');
+ ensure(typeof b.deadline==='string'&&b.deadline.startsWith(month+'-'),'Deadline must be in the selected cycle month');
+ const due=deadline(b.deadline);
+ const permissions={editIdea:b.permissions?.editIdea!==false,addFeatures:b.permissions?.addFeatures!==false,editFeatures:b.permissions?.editFeatures!==false,deleteFeatures:b.permissions?.deleteFeatures===true};
+ const newRef=collection('monthlyCycles').doc(),guard=collection('workflowTeamLocks').doc(u.teamId);
+ const result=await db.runTransaction(async tx=>{
+  await tx.get(guard);
+  const cycles=await tx.get(collection('monthlyCycles').where('teamId','==',u.teamId));
+  const activeCycles=cycles.docs.filter(d=>d.data().status==='active');
+  ensure(activeCycles.length<=1,'Multiple active cycles found; resolve them first',409);
+  const current=activeCycles[0];
+  const matching=cycles.docs.filter(d=>d.data().managedWorkflow&&String(d.data().year)+'-'+String(d.data().month).padStart(2,'0')===month);
+  ensure(matching.length<=1,'Multiple cycles found for this month',409);
+  const same=matching[0];ensure(!same||same.data().status==='active','This month already has an archived managed cycle',409);
+  const cref=same?same.ref:newRef;
+  if(!same&&current)ensure(b.archivePrevious===true,'Confirm archiving the previous cycle',409);
+  const old=same?.data()||{};
+  const existing=await tx.get(collection('projects').where('cycleId','==',cref.id));
+  const dates:Array<string|null>=Array.from({length:4},(_,i)=>old.deadlines?.[i]||null);
+  ensure(!dates[slot-1]&&!existing.docs.some(d=>d.data().type==='individual'&&Number(d.data().slot)===slot),'Project slot already exists; use assignment settings to modify it',409);
+  dates[slot-1]=due;
+  const chronological=dates.filter((d):d is string=>!!d);
+  ensure(chronological.every((d,i)=>i===0||d>chronological[i-1]),'Project deadlines must be in chronological order');
+  const memberSnap=await tx.get(collection('users').where('teamId','==',u.teamId).where('role','==','member'));
+  const members=memberSnap.docs.filter(d=>d.data().active!==false&&d.data().status!=='inactive');
+  ensure(members.length>0,'No active members to assign',409);
+  ensure(members.length+4<=500,'Too many assignments for one atomic operation');
+  const slotPermissions={...(old.slotPermissions||{}),[String(slot)]:permissions};
+  if(!same&&current)tx.update(current.ref,{status:'closed',closedAt:stamp()});
+  const config={teamId:u.teamId,month:Number(month.slice(5)),year:Number(month.slice(0,4)),status:'active',managedWorkflow:true,deadlines:dates,slotPermissions,permissions:old.permissions||permissions,individualStartDate:month+'-01',individualEndDate:chronological[chronological.length-1],updatedAt:stamp()};
+  if(same)tx.update(cref,config);else tx.create(cref,{...config,createdAt:stamp(),createdBy:u.id});
+  tx.set(guard,{activeCycleId:cref.id,updatedAt:stamp()});
+  for(const member of members){
+   const id=cref.id+'_'+member.id+'_'+slot;
+   tx.create(collection('projects').doc(id),{teamId:u.teamId,cycleId:cref.id,type:'individual',managedWorkflow:true,slot,assignmentName:'Project '+String(slot).padStart(2,'0'),memberId:member.id,memberName:member.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:due,originalDeadline:due,currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',submissionValid:false,createdAt:stamp(),createdBy:u.id});
+  }
+  audit(tx,u,{id:cref.id,cycleId:cref.id},'SLOT_CREATED',{slot,deadline:due,memberCount:members.length});
+  return {id:cref.id,slot,assignments:members.length};
+ });res.status(201).json(result);
+}));
 workflowRouter.post('/cycles/:id/slot',handle(async(req,res)=>{
- const u=req.user;ensure(u.role==='team_lead','Only the team lead may update common assignments',403);const b=req.body||{},slot=Number(b.slot);
+ const u=req.user;ensure(admin(u),'Only the lead or co-lead may update common assignments',403);const b=req.body||{},slot=Number(b.slot);
  ensure(Number.isInteger(slot)&&slot>=1&&slot<=4,'Select a project slot');ensure(b.changeDeadline===true||b.changePermissions===true,'Choose a setting to update');
  const due=b.changeDeadline===true?deadline(b.deadline):null;const reason=text(b.note,'Reason for update',500);
  const permissions={editIdea:b.permissions?.editIdea===true,addFeatures:b.permissions?.addFeatures===true,editFeatures:b.permissions?.editFeatures===true,deleteFeatures:b.permissions?.deleteFeatures===true};
@@ -73,11 +118,12 @@ workflowRouter.post('/cycles/:id/slot',handle(async(req,res)=>{
   const snapshot=await tx.get(collection('projects').where('cycleId','==',cref.id));
   const projects=snapshot.docs.filter(d=>{const p=d.data();return p.teamId===u.teamId&&p.type==='individual'&&p.slot===slot&&p.managedWorkflow;});
   ensure(projects.length+2<=500,'Too many assignments for an atomic update');
-  const dates=[...(cycle?.deadlines||[])];
-  if(due){dates[slot-1]=due;ensure(dates.every((v:string,i:number)=>i===0||v>dates[i-1]),'Common deadlines must remain in chronological order');}
+  const dates=Array.from({length:4},(_,i)=>cycle?.deadlines?.[i]||null);
+  ensure(dates[slot-1]||projects.length,'Create the project slot first',409);
+  if(due){dates[slot-1]=due;const published=dates.filter(Boolean);ensure(published.every((v,i)=>i===0||v>published[i-1]),'Common deadlines must remain in chronological order');}
   const config={...(cycle?.slotPermissions||{})};
   if(b.changePermissions===true)config[String(slot)]=permissions;
-  tx.update(cref,{deadlines:dates,slotPermissions:config,updatedAt:stamp()});
+  tx.update(cref,{deadlines:dates,slotPermissions:config,individualEndDate:dates.filter(Boolean).at(-1)||null,updatedAt:stamp()});
   for(const doc of projects){const p=doc.data(),changes:any={updatedAt:stamp()};if(due){changes.deadline=due;changes.deadlineReason=reason;if(p.submittedAt)changes.submissionTiming=p.submittedAt<=due?'ON_TIME':'LATE';}if(b.changePermissions===true)changes.permissions=permissions;tx.update(doc.ref,changes);}
   audit(tx,u,{id:cref.id,cycleId:cref.id},'SLOT_UPDATED',{slot,note:reason,changeDeadline:!!due,changePermissions:b.changePermissions===true});return {updated:projects.length};
  });res.json(result);
@@ -117,7 +163,7 @@ workflowRouter.post('/projects/:id/action',handle(async(req,res)=>{
     Object.assign(next,{name,title:name,domain,description,expectedOutcome:description,verificationStatus:'DRAFT'});if(b.finalize===true){next.featuresLocked=true;next.verificationStatus='IN_PROGRESS';}break;
    }
    case 'unlock_plan':{
-    ensure(u.role==='team_lead'&&!group,'Only team lead may reopen individual planning',403);
+    ensure(lead&&!group,'Only lead or co-lead may reopen individual planning',403);
     ensure(p.featuresLocked,'Planning is already open',409);const reason=text(b.note,'Reason for reopening planning',500);
     next.featuresLocked=false;invalidate();next.verificationStatus='DRAFT';next.planReopenedReason=reason;break;
    }
@@ -145,10 +191,10 @@ workflowRouter.post('/projects/:id/action',handle(async(req,res)=>{
     fs.forEach((f:any)=>{f.status='VERIFIED';f.reviewedBy=u.id;f.reviewedAt=stamp();});next.verificationStatus='VERIFIED';next.completedAt=stamp();break;
    }
    case 'deadline':{
-    ensure(u.role==='team_lead'||group&&lead,'Deadline changes require lead authority',403);next.deadline=deadline(b.deadline);next.deadlineReason=text(b.note,'Deadline change reason',500);if(next.submittedAt)next.submissionTiming=next.submittedAt<=next.deadline?'ON_TIME':'LATE';break;
+    ensure(lead,'Deadline changes require lead or co-lead authority',403);next.deadline=deadline(b.deadline);next.deadlineReason=text(b.note,'Deadline change reason',500);if(next.submittedAt)next.submissionTiming=next.submittedAt<=next.deadline?'ON_TIME':'LATE';break;
    }
    case 'permissions':{
-    ensure(u.role==='team_lead'&&!group,'Only team lead can change individual permissions',403);next.permissions={editIdea:b.permissions?.editIdea===true,addFeatures:b.permissions?.addFeatures===true,editFeatures:b.permissions?.editFeatures===true,deleteFeatures:b.permissions?.deleteFeatures===true};break;
+    ensure(lead&&!group,'Only lead or co-lead can change individual permissions',403);next.permissions={editIdea:b.permissions?.editIdea===true,addFeatures:b.permissions?.addFeatures===true,editFeatures:b.permissions?.editFeatures===true,deleteFeatures:b.permissions?.deleteFeatures===true};break;
    }
    default:fail('Unknown workflow action');
   }
