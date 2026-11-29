@@ -20,13 +20,13 @@ membersRouter.get('/', authenticate, requireRole(['team_lead', 'co_lead', 'admin
     const cycleSnap = await db.collection('vibe_monthlyCycles').where('teamId', '==', req.user.teamId).where('status', '==', 'active').get();
     const cycleId = cycleSnap.empty ? null : cycleSnap.docs[0].id;
 
-    let projects = [];
-    let groupProject = null;
-    let activities = [];
-    let contribs = [];
-    let prs = [];
-    let attendance = [];
-    let modifications = [];
+    let projects: any[] = [];
+    let groupProject: any = null;
+    let activities: any[] = [];
+    let contribs: any[] = [];
+    let prs: any[] = [];
+    let attendance: any[] = await getDocs(db.collection('vibe_attendanceCache'));
+    let modifications: any[] = [];
 
     if (cycleId) {
       projects = await getDocs(db.collection('vibe_projects').where('cycleId', '==', cycleId));
@@ -36,7 +36,6 @@ membersRouter.get('/', authenticate, requireRole(['team_lead', 'co_lead', 'admin
       activities = await getDocs(db.collection('vibe_activities'));
       contribs = await getDocs(db.collection('vibe_groupContributions'));
       prs = await getDocs(db.collection('vibe_pullRequests'));
-      attendance = await getDocs(db.collection('vibe_attendanceCache'));
     }
 
     const enhancedMembers = members.map(m => {

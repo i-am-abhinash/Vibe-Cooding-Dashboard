@@ -65,7 +65,66 @@ router.get('/team-dashboard', authenticate, requireRole(['team_lead', 'co_lead',
   const cycleSnap = await db.collection('vibe_monthlyCycles').where('teamId', '==', req.user.teamId).where('status', '==', 'active').get();
   const cycle = cycleSnap.empty ? null : { id: cycleSnap.docs[0].id, ...cycleSnap.docs[0].data() } as any;
 
-  if (!cycle) return res.json({ error: 'No active cycle' });
+  if (!cycle) {
+    const members = (await getDocs(db.collection('vibe_users').where('teamId', '==', req.user.teamId).where('role', '==', 'member'))).filter(m=>m.active!==false&&m.status!=='inactive').map(({passwordHash,password,...m})=>m);
+    const memberIds = members.map(m => m.id);
+    let attendance: any[] = [];
+    if (memberIds.length > 0) {
+      attendance = (await getDocs(db.collection('vibe_attendanceCache'))).filter(a=>memberIds.includes(a.memberId));
+    }
+    const presentDays = attendance.filter(a => a.status === 'present').length;
+    const teamAttendance = attendance.length > 0 ? Math.round((presentDays / attendance.length) * 100) : 0;
+
+    const dashboardData = {
+      teamMemberCount: members.length,
+      individualProjectsExpected: 0,
+      individualProjectsCompleted: 0,
+      individualProjectCompletionRate: 0,
+      groupProjectProgress: 0,
+      groupProjectsProgress: 0,
+      groupProjectCount: 0,
+      groupRequirementSatisfaction: 0,
+      groupFunctionalityPassRate: 0,
+      activeParticipants: 0,
+      inactiveParticipants: members.length,
+      teamAttendance,
+      membersOnTrack: members.length,
+      membersNeedingAttention: 0,
+      openModificationCount: 0,
+      openRequirementCount: 0,
+      recentActivity: [],
+      growthTrend: 'STABLE',
+      attentionItems: [],
+      membersDetails: members.map(m => {
+        const memAtt = attendance.filter(a => a.memberId === m.id);
+        const memPresent = memAtt.filter(a => a.status === 'present').length;
+        const memAttPct = memAtt.length > 0 ? Math.round((memPresent / memAtt.length) * 100) : 0;
+        return {
+          ...m,
+          growth: {
+            memberId: m.id,
+            cycleId: '',
+            individualProjectsCompleted: 0,
+            individualProjectProgress: 0,
+            groupContribution: 0,
+            attendance: memAttPct,
+            openModifications: 0,
+            growthIndicators: ['Member account active', 'Awaiting new monthly cycle allocation'],
+            blockers: [],
+            status: 'On Track'
+          },
+          participation: {
+            memberId: m.id,
+            groupProjectId: '',
+            active: false,
+            contributionCount: 0,
+            missingEvidence: []
+          }
+        };
+      })
+    };
+    return res.json({ cycle: null, dashboard: dashboardData });
+  }
 
   const members = (await getDocs(db.collection('vibe_users').where('teamId', '==', req.user.teamId).where('role', '==', 'member'))).filter(m=>m.active!==false&&m.status!=='inactive').map(({passwordHash,password,...m})=>m);
   const projects = await getDocs(db.collection('vibe_projects').where('cycleId', '==', cycle.id));
@@ -139,6 +198,11 @@ router.get('/my-dashboard', authenticate, requireRole(['member']), async (req: A
   const dashboardData = buildMemberDashboard(
     member, cycle?.id, individualProjects, groupProject, activities, contribs, prs, attendance, mods
   );
+
+  if (!cycle) {
+    dashboardData.projects = [];
+    dashboardData.attention = [];
+  }
 
   if(cycle?.managedWorkflow){
     const groups=projects.filter(p=>p.type==='group'&&p.managedWorkflow&&p.memberIds?.includes(member.id));

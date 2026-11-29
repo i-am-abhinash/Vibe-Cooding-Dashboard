@@ -6,3 +6,5 @@ dev.db
 
 # Private local project reset backups
 project-reset-backups/
+backups/
+*.backup.json

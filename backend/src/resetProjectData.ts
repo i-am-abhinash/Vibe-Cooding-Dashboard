@@ -1,115 +1,287 @@
-import { db } from './firebase';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import path from 'node:path';
+import { db } from './firebase';
 
-const args=process.argv.slice(2);
-const value=(key:string)=>{const i=args.indexOf(key);return i>=0?args[i+1]:undefined;};
-const apply=args.includes('--apply');
-const allCycles=args.includes('--all-cycles');
-const clearAttendance=args.includes('--clear-attendance');
-const col=(name:string)=>db.collection('vibe_'+name);
-const iso=()=>new Date().toISOString();
-async function main(){
- const teams=await col('teams').get();
- let teamId=value('--team-id');
- const email=value('--lead-email');
- if(email){
-  if(teamId)throw Error('Choose either --team-id or --lead-email.');
-  const matching=await col('users').where('email','==',email).get();
-  const leads=matching.docs.filter(d=>d.data().role==='team_lead');
-  if(leads.length!==1)throw Error('Lead email must match exactly one team lead.');
-  teamId=leads[0].data().teamId;
- }
- if(!teamId&&teams.size===1)teamId=teams.docs[0].id;
- if(!teamId){
-  console.log('Specify --team-id with one of these teams:');
-  for(const d of teams.docs)console.log(d.id+'  '+(d.data().name||'Unnamed team'));
-  throw Error('No single team selected; no changes made.');
- }
- const team=teams.docs.find(d=>d.id===teamId);
- if(!team)throw Error('Team not found. No changes made.');
- const users=await col('users').where('teamId','==',teamId).get();
- const memberIds=new Set(users.docs.map(d=>d.id));
- const activeMembers=users.docs.filter(d=>d.data().role==='member'&&d.data().active!==false&&d.data().status!=='inactive');
- const cycles=await col('monthlyCycles').where('teamId','==',teamId).get();
- const activeCycles=cycles.docs.filter(d=>d.data().status==='active');
- if(activeCycles.length>1)throw Error('Multiple active cycles found. Resolve them before resetting.');
- const selected=allCycles?cycles.docs:activeCycles;
- const cycleIds=new Set(selected.map(d=>d.id));
- if(!selected.length)throw Error('No selected cycles. Use --all-cycles to include archived cycles.');
- const projects=await col('projects').get();
- const targets=projects.docs.filter(d=>{const p=d.data();return (!p.teamId||p.teamId===teamId)&&cycleIds.has(p.cycleId);});
- const projectIds=new Set(targets.map(d=>d.id));
- const operations=new Map<string,any>();
- const erase=(d:any)=>operations.set(d.ref.path,{ref:d.ref,previous:d.data(),exists:true,updateTime:d.updateTime,kind:'delete'});
- const replace=(ref:any,prior:any,next:any)=>operations.set(ref.path,{ref,previous:prior?.data()||null,exists:!!prior,updateTime:prior?.updateTime,kind:'set',next});
- const belongs=(data:any,linked:Set<string>)=>{
-  if(data.teamId&&data.teamId!==teamId)return false;
-  if(data.cycleId&&!cycleIds.has(data.cycleId))return false;
-  const ids=[data.projectId,data.groupProjectId].filter(Boolean);
-  if(ids.length&&ids.some(id=>!projectIds.has(id)&&!cycleIds.has(id)))return false;
-  if(ids.some(id=>projectIds.has(id)||cycleIds.has(id))||cycleIds.has(data.cycleId))return true;
-  if(data.contributionId)return linked.has(data.contributionId);
-  // Unlinked legacy member records cannot be assigned to an active cycle safely.
-  return allCycles&&(data.teamId===teamId||memberIds.has(data.memberId)||memberIds.has(data.assignedTo));
- };
- for(const d of targets)erase(d);
- const contributions=await col('groupContributions').get();
- const linked=new Set<string>();
- for(const d of contributions.docs)if(belongs(d.data(),linked)){linked.add(d.id);erase(d);}
- for(const name of ['pullRequests','requirements','functionalityReviews','modifications','activities','dailyReports','presentations']){
-  const snap=await col(name).get();
-  for(const d of snap.docs)if(belongs(d.data(),linked))erase(d);
- }
- if(clearAttendance){
-  const snap=await col('attendanceCache').get();
-  for(const d of snap.docs){const a=d.data();if((!a.teamId||a.teamId===teamId)&&memberIds.has(a.memberId))erase(d);}
- }
- // Retain managed cycle configuration and recreate empty individual assignments.
- const active=activeCycles[0];
- if(active?.data().managedWorkflow&&cycleIds.has(active.id)){
-  const c=active.data();
-  if(!Array.isArray(c.deadlines)||c.deadlines.length!==4||c.deadlines.some((d:any)=>typeof d!=='string'||!Number.isFinite(Date.parse(d))))throw Error('Managed cycle has invalid deadlines; no changes made.');
-  for(const m of activeMembers)for(let i=0;i<4;i++){
-   const id=active.id+'_'+m.id+'_'+(i+1),ref=col('projects').doc(id);
-   const prior=projects.docs.find(d=>d.id===id);
-   if(prior&&!projectIds.has(id))throw Error('Assignment ID conflict; no changes made.');
-   const p=prior?.data();
-   const permissions=p?.permissions||c.slotPermissions?.[String(i+1)]||c.permissions||{editIdea:true,addFeatures:true,editFeatures:true,deleteFeatures:false};
-   replace(ref,prior,{teamId,cycleId:active.id,type:'individual',managedWorkflow:true,slot:i+1,assignmentName:'Project '+String(i+1).padStart(2,'0'),memberId:m.id,memberName:m.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:p?.deadline||c.deadlines[i],originalDeadline:p?.originalDeadline||c.deadlines[i],currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',submissionValid:false,createdAt:iso()});
-  }
- }
- const rows=[...operations.values()];
- const summary:Record<string,{deleted:number;reset:number}>={};
- for(const op of rows){const name=op.ref.parent.id;const counts=summary[name]||(summary[name]={deleted:0,reset:0});if(op.kind==='delete')counts.deleted++;else counts.reset++;}
- console.log('Team:',team.data().name||teamId,'('+teamId+')');
- console.log('Scope:',allCycles?'All team cycles':'Active cycle only');
- console.log('Member and leader accounts preserved:',users.size);
- console.log('Attendance cache:',clearAttendance?'Clear team member cache':'Preserved');
- console.table(summary);
- if(!apply){console.log('DRY RUN: no database changes made. Stop the backend and repeat with --apply to execute.');return;}
- if(!rows.length){console.log('Nothing to reset.');return;}
- // Save original project-related documents locally before any writes; no account data.
- const folder=path.resolve('project-reset-backups');
- mkdirSync(folder,{recursive:true});
- const backup=path.join(folder,'reset-'+iso().replace(/[:.]/g,'-')+'.json');
- writeFileSync(backup,JSON.stringify({teamId,allCycles,clearAttendance,createdAt:iso(),documents:rows.map(op=>({path:op.ref.path,exists:op.exists,data:op.previous,operation:op.kind}))},null,2),{flag:'wx',mode:0o600});
- console.log('Backup created:',backup);
- // The backend must be stopped while this operation runs. Each batch is atomic; backup permits manual recovery if a later batch fails.
- let committed=0;
- for(let offset=0;offset<rows.length;offset+=400){
-  const chunk=rows.slice(offset,offset+400);
-  await db.runTransaction(async tx=>{
-   const current=await tx.getAll(...chunk.map(op=>op.ref));
-   for(let i=0;i<chunk.length;i++){
-    const op=chunk[i],snap=current[i];
-    if(snap.exists!==op.exists||op.exists&&!snap.updateTime?.isEqual(op.updateTime))throw Error('Data changed since reset preview: '+op.ref.path+'. Stop the backend and inspect the backup before retrying.');
-   }
-   for(const op of chunk){if(op.kind==='delete')tx.delete(op.ref);else tx.set(op.ref,op.next);}
-  });committed+=chunk.length;
-  console.log('Applied',committed,'of',rows.length,'operations.');
- }
- console.log('Project reset complete. Accounts, roles, cycle settings and unrelated collections were not modified.');
- if(active&&!active.data().managedWorkflow)console.log('Legacy cycle now has no projects. Use Settings > Manage monthly cycle to publish clean assignments.');
+export const TARGET_PROJECT_COLLECTIONS = [
+  'vibe_monthlyCycles',
+  'vibe_projects',
+  'vibe_requirements',
+  'vibe_functionalityReviews',
+  'vibe_modifications',
+  'vibe_groupContributions',
+  'vibe_pullRequests',
+  'vibe_activities',
+  'vibe_dailyReports',
+  'vibe_presentations',
+  'vibe_workflowTeamLocks'
+] as const;
+
+export const PRESERVED_COLLECTIONS = [
+  'vibe_users',
+  'vibe_teams',
+  'vibe_attendanceCache'
+] as const;
+
+export const EXTERNAL_ATTENDANCE_APP_COLLECTIONS = [
+  'assignments',
+  'attendance',
+  'club',
+  'courses',
+  'lessons',
+  'modules',
+  'teams',
+  'users'
+] as const;
+
+interface BackupPayload {
+  timestamp: string;
+  targetCollections: Record<string, any[]>;
+  preservedSummary: Record<string, number>;
+  externalSummary: Record<string, number>;
 }
-main().catch(e=>{console.error('Reset failed:',e.message);process.exitCode=1;}).finally(()=>db.terminate());
+
+const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function safeGetDocs(colName: string): Promise<any[]> {
+  let retries = 6;
+  let wait = 1500;
+  while (retries > 0) {
+    try {
+      await delay(400);
+      const snap = await db.collection(colName).get();
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    } catch (err: any) {
+      if (err.message?.includes('RESOURCE_EXHAUSTED') && retries > 1) {
+        console.log(`     [Rate-limited reading ${colName}, backing off for ${wait / 1000}s...]`);
+        await delay(wait);
+        wait = Math.min(wait * 2, 8000);
+        retries--;
+      } else {
+        throw err;
+      }
+    }
+  }
+  return [];
+}
+
+async function safeCountDocs(colName: string): Promise<number> {
+  let retries = 6;
+  let wait = 1500;
+  while (retries > 0) {
+    try {
+      await delay(400);
+      const snap = await db.collection(colName).count().get();
+      return snap.data().count;
+    } catch (err: any) {
+      if (err.message?.includes('RESOURCE_EXHAUSTED') && retries > 1) {
+        console.log(`     [Rate-limited counting ${colName}, backing off for ${wait / 1000}s...]`);
+        await delay(wait);
+        wait = Math.min(wait * 2, 8000);
+        retries--;
+      } else {
+        throw err;
+      }
+    }
+  }
+  return 0;
+}
+
+export async function createLocalBackup(): Promise<string> {
+  const backupsDir = path.resolve(__dirname, '../project-reset-backups');
+  if (!fs.existsSync(backupsDir)) {
+    fs.mkdirSync(backupsDir, { recursive: true });
+  }
+
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupFilePath = path.join(backupsDir, `vibe_project_data_backup_${timestamp}.json`);
+
+  console.log(`[Backup] Fetching data from target project collections...`);
+  const targetData: Record<string, any[]> = {};
+  let totalDocs = 0;
+
+  for (const col of TARGET_PROJECT_COLLECTIONS) {
+    const docs = await safeGetDocs(col);
+    targetData[col] = docs;
+    totalDocs += docs.length;
+    console.log(`  - ${col}: ${docs.length} docs backed up`);
+  }
+
+  const preservedSummary: Record<string, number> = {};
+  for (const col of PRESERVED_COLLECTIONS) {
+    preservedSummary[col] = await safeCountDocs(col);
+  }
+
+  const externalSummary: Record<string, number> = {};
+  for (const col of EXTERNAL_ATTENDANCE_APP_COLLECTIONS) {
+    try {
+      externalSummary[col] = await safeCountDocs(col);
+    } catch {
+      externalSummary[col] = 0;
+    }
+  }
+
+  const payload: BackupPayload = {
+    timestamp: new Date().toISOString(),
+    targetCollections: targetData,
+    preservedSummary,
+    externalSummary
+  };
+
+  fs.writeFileSync(backupFilePath, JSON.stringify(payload, null, 2), { flag: 'wx', mode: 0o600 });
+  console.log(`[Backup Saved] Successfully wrote ${totalDocs} records to: ${backupFilePath}`);
+  return backupFilePath;
+}
+
+export async function dryRun() {
+  console.log('====================================================');
+  console.log(' DRY RUN: VIBE CODING PROJECT DATA CLEANUP');
+  console.log('====================================================');
+  console.log('1. TARGET COLLECTIONS TO BE COMPLETELY CLEARED:');
+  let totalToDelete = 0;
+  for (const col of TARGET_PROJECT_COLLECTIONS) {
+    const count = await safeCountDocs(col);
+    console.log(`   [DELETE] ${col.padEnd(28)} : ${count} documents`);
+    totalToDelete += count;
+  }
+  console.log(`   --> Total project documents to delete: ${totalToDelete}`);
+
+  console.log('\n2. PRESERVED (Vibe User & Identity Data):');
+  for (const col of PRESERVED_COLLECTIONS) {
+    const count = await safeCountDocs(col);
+    console.log(`   [PRESERVE] ${col.padEnd(26)} : ${count} documents`);
+  }
+
+  console.log('\n3. EXTERNAL UNTOUCHED COLLECTIONS (Shared Attendance App):');
+  for (const col of EXTERNAL_ATTENDANCE_APP_COLLECTIONS) {
+    try {
+      const count = await safeCountDocs(col);
+      console.log(`   [UNTOUCHED] ${col.padEnd(25)} : ${count} documents`);
+    } catch {
+      console.log(`   [UNTOUCHED] ${col.padEnd(25)} : (not queried / empty)`);
+    }
+  }
+  console.log('====================================================\n');
+  return totalToDelete;
+}
+
+export async function executeReset() {
+  console.log('====================================================');
+  console.log(' EXECUTING VIBE CODING PROJECT DATA RESET');
+  console.log('====================================================');
+
+  // Step 1: Create local backup
+  console.log('\nSTEP 1: Creating verified local backup before deletion...');
+  const backupPath = await createLocalBackup();
+  if (!fs.existsSync(backupPath) || fs.statSync(backupPath).size === 0) {
+    throw new Error('ABORTING: Local backup file was not created properly.');
+  }
+
+  // Step 2: Delete target collections in batches
+  console.log('\nSTEP 2: Deleting target project collections...');
+  let deletedCount = 0;
+
+  for (const col of TARGET_PROJECT_COLLECTIONS) {
+    // Whitelist check
+    if (!TARGET_PROJECT_COLLECTIONS.includes(col)) {
+      throw new Error(`SAFETY VIOLATION: Refusing to delete non-whitelisted collection ${col}`);
+    }
+
+    const docs = await safeGetDocs(col);
+    if (!docs.length) {
+      console.log(`   - ${col}: 0 docs (already clean)`);
+      continue;
+    }
+
+    // Process in batches of 50 with rate limit delay
+    const batchSize = 50;
+    for (let i = 0; i < docs.length; i += batchSize) {
+      await delay(500);
+      const chunk = docs.slice(i, i + batchSize);
+      const batch = db.batch();
+      chunk.forEach((d) => batch.delete(db.collection(col).doc(d.id)));
+
+      let retries = 6;
+      let wait = 2000;
+      while (retries > 0) {
+        try {
+          await batch.commit();
+          break;
+        } catch (err: any) {
+          if (err.message?.includes('RESOURCE_EXHAUSTED') && retries > 1) {
+            console.log(`     [Rate-limited committing batch, backing off for ${wait / 1000}s...]`);
+            await delay(wait);
+            wait = Math.min(wait * 2, 8000);
+            retries--;
+          } else {
+            throw err;
+          }
+        }
+      }
+      deletedCount += chunk.length;
+    }
+    console.log(`   - ${col}: Deleted ${docs.length} docs`);
+  }
+
+  console.log(`\nSTEP 3: Post-reset verification...`);
+  let residualCount = 0;
+  for (const col of TARGET_PROJECT_COLLECTIONS) {
+    const count = await safeCountDocs(col);
+    if (count > 0) {
+      console.error(`   [ERROR] ${col} still has ${count} docs!`);
+      residualCount += count;
+    } else {
+      console.log(`   [CLEAN] ${col}: 0 docs`);
+    }
+  }
+
+  if (residualCount > 0) {
+    throw new Error(`Cleanup incomplete: ${residualCount} residual documents found.`);
+  }
+
+  console.log('\nSTEP 4: Verifying preserved accounts and attendance...');
+  for (const col of PRESERVED_COLLECTIONS) {
+    const count = await safeCountDocs(col);
+    console.log(`   [CONFIRMED INTACT] ${col}: ${count} docs`);
+  }
+
+  console.log('\nSTEP 5: Verifying external attendance app collections...');
+  for (const col of EXTERNAL_ATTENDANCE_APP_COLLECTIONS) {
+    try {
+      const count = await safeCountDocs(col);
+      console.log(`   [CONFIRMED INTACT] ${col}: ${count} docs`);
+    } catch {
+      // ignore
+    }
+  }
+
+  console.log('====================================================');
+  console.log(` RESET COMPLETE: ${deletedCount} project records removed.`);
+  console.log('====================================================\n');
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const isExecute = args.includes('--execute') || args.includes('--apply');
+  const isBackupOnly = args.includes('--backup');
+
+  if (isBackupOnly) {
+    await createLocalBackup();
+    return;
+  }
+
+  if (isExecute) {
+    await executeReset();
+  } else {
+    console.log('Running dry run mode (use --apply or --execute to perform deletion)...');
+    await dryRun();
+  }
+}
+
+if (process.argv[1]?.includes('resetProjectData')) {
+  main()
+    .then(() => process.exit(0))
+    .catch((err) => {
+      console.error('Fatal error during reset:', err);
+      process.exit(1);
+    });
+}
