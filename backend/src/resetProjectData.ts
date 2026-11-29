@@ -41,8 +41,8 @@ async function main(){
  const targets=projects.docs.filter(d=>{const p=d.data();return (!p.teamId||p.teamId===teamId)&&cycleIds.has(p.cycleId);});
  const projectIds=new Set(targets.map(d=>d.id));
  const operations=new Map<string,any>();
- const erase=(d:any)=>operations.set(d.ref.path,{ref:d.ref,previous:d.data(),exists:true,kind:'delete'});
- const replace=(ref:any,previous:any,next:any)=>operations.set(ref.path,{ref,previous,exists:previous!==null,kind:'set',next});
+ const erase=(d:any)=>operations.set(d.ref.path,{ref:d.ref,previous:d.data(),exists:true,updateTime:d.updateTime,kind:'delete'});
+ const replace=(ref:any,prior:any,next:any)=>operations.set(ref.path,{ref,previous:prior?.data()||null,exists:!!prior,updateTime:prior?.updateTime,kind:'set',next});
  const belongs=(data:any,linked:Set<string>)=>{
   if(data.teamId&&data.teamId!==teamId)return false;
   if(data.cycleId&&!cycleIds.has(data.cycleId))return false;
@@ -76,7 +76,7 @@ async function main(){
    if(prior&&!projectIds.has(id))throw Error('Assignment ID conflict; no changes made.');
    const p=prior?.data();
    const permissions=p?.permissions||c.slotPermissions?.[String(i+1)]||c.permissions||{editIdea:true,addFeatures:true,editFeatures:true,deleteFeatures:false};
-   replace(ref,p||null,{teamId,cycleId:active.id,type:'individual',managedWorkflow:true,slot:i+1,assignmentName:'Project '+String(i+1).padStart(2,'0'),memberId:m.id,memberName:m.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:p?.deadline||c.deadlines[i],originalDeadline:p?.originalDeadline||c.deadlines[i],currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',submissionValid:false,createdAt:iso()});
+   replace(ref,prior,{teamId,cycleId:active.id,type:'individual',managedWorkflow:true,slot:i+1,assignmentName:'Project '+String(i+1).padStart(2,'0'),memberId:m.id,memberName:m.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:p?.deadline||c.deadlines[i],originalDeadline:p?.originalDeadline||c.deadlines[i],currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',submissionValid:false,createdAt:iso()});
   }
  }
  const rows=[...operations.values()];
@@ -98,16 +98,18 @@ async function main(){
  // The backend must be stopped while this operation runs. Each batch is atomic; backup permits manual recovery if a later batch fails.
  let committed=0;
  for(let offset=0;offset<rows.length;offset+=400){
-  const batch=db.batch();
   const chunk=rows.slice(offset,offset+400);
-  for(const op of chunk){
-   if(op.kind==='delete')batch.delete(op.ref);
-   else batch.set(op.ref,op.next);
-  }
-  await batch.commit();committed+=chunk.length;
+  await db.runTransaction(async tx=>{
+   const current=await tx.getAll(...chunk.map(op=>op.ref));
+   for(let i=0;i<chunk.length;i++){
+    const op=chunk[i],snap=current[i];
+    if(snap.exists!==op.exists||op.exists&&!snap.updateTime?.isEqual(op.updateTime))throw Error('Data changed since reset preview: '+op.ref.path+'. Stop the backend and inspect the backup before retrying.');
+   }
+   for(const op of chunk){if(op.kind==='delete')tx.delete(op.ref);else tx.set(op.ref,op.next);}
+  });committed+=chunk.length;
   console.log('Applied',committed,'of',rows.length,'operations.');
  }
  console.log('Project reset complete. Accounts, roles, cycle settings and unrelated collections were not modified.');
  if(active&&!active.data().managedWorkflow)console.log('Legacy cycle now has no projects. Use Settings > Manage monthly cycle to publish clean assignments.');
 }
-main().catch(e=>{console.error('Reset failed:',e.message);process.exitCode=1;});
+main().catch(e=>{console.error('Reset failed:',e.message);process.exitCode=1;}).finally(()=>db.terminate());
