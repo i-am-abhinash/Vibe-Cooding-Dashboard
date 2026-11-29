@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { WorkflowLink } from './Workflow';
 import api from '../api';
 import AppShell from '../components/layout/AppShell';
 import { GlassCard, PageHeader } from '../components/ui/Core';
@@ -11,7 +10,6 @@ export default function Settings() {
 
   const [cycle,setCycle]=useState<any>(null);
   useEffect(()=>{api.get('/workflow').then(r=>setCycle(r.data.cycle)).catch(()=>{});},[]);
-  const canManage=['team_lead','co_lead'].includes(user?.role);
   return (
     <AppShell>
       <PageHeader title="System Settings" subtitle="Configure cycle and operational parameters" />
@@ -49,7 +47,7 @@ export default function Settings() {
               <input type="text" disabled value={cycle?.status?.toUpperCase()||"INACTIVE"} className="w-full text-green-400 bg-green-500/10 px-3 py-2 rounded border border-green-500/20 opacity-80 cursor-not-allowed font-bold" />
             </div>
           </div>
-          {canManage?<div className="space-y-3"><p className="text-xs text-cinematic-muted">Create monthly assignments, manage deadlines and allocate group projects. Previous cycles are retained.</p><WorkflowLink/></div>:<p className="text-xs text-cinematic-muted">Only the team lead can create monthly assignments.</p>}
+          <p className="text-xs text-cinematic-muted">Project slots, deadlines and modification permissions are managed in Projects by the team lead or co-lead.</p>
         </GlassCard>
 
         <GlassCard>
