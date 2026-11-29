@@ -12,10 +12,12 @@ import { reviewsRouter } from './routes/reviews';
 
 
 import { workflowRouter } from './routes/workflow';
+import { progressReportsRouter } from './routes/progressReports';
 import { calculateManagedParticipation } from './services/participationEvaluator';
 import { calculateMemberGrowth } from './services/growthEvaluator';
 const router = express.Router();
 router.use('/workflow', workflowRouter);
+router.use('/reports', progressReportsRouter);
 // Legacy mutation endpoints must not bypass managed feature workflow.
 router.use('/projects/:id', (req,res,next)=>{
  if(req.method==='GET'||req.method==='HEAD')return next();
