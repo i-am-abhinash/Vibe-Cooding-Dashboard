@@ -30,7 +30,7 @@ export default function MemberDetail() {
   const { profile, projects, groupContribution, growth, attendance, modifications } = data;
   
   // Ensure we have exactly 4 slots
-  const projectSlots = [0, 1, 2, 3].map(i => projects[i] || null);
+  const projectSlots = [0, 1, 2, 3].map(i => projects.some((p:any)=>p.managedWorkflow) ? projects.find((p:any)=>Number(p.slot)===i+1)||null : projects[i]||null);
 
   const presentDays = attendance.filter((a:any) => a.status === 'present').length;
   const attendancePct = attendance.length > 0 ? Math.round((presentDays / attendance.length) * 100) : 0;
