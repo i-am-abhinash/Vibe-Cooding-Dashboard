@@ -3,3 +3,6 @@ dist/
 .env
 dev.db
 *.log
+
+# Private local project reset backups
+project-reset-backups/
