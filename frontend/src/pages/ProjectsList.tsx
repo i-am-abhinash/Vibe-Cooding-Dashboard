@@ -4,6 +4,7 @@ import AppShell from '../components/layout/AppShell';
 import { GlassCard, Badge, PageHeader } from '../components/ui/Core';
 import api from '../api';
 import { Search } from 'lucide-react';
+import { ProjectSlotCreator } from './Workflow';
 
 export default function ProjectsList() {
   const [projects, setProjects] = useState<any[]>([]);
@@ -42,6 +43,7 @@ export default function ProjectsList() {
   return (
     <AppShell>
       <PageHeader title="Individual Projects" subtitle="Track all individual project lifecycles across the team">
+        <ProjectSlotCreator onCreated={()=>window.location.reload()}/>
         <div className="relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-cinematic-text/30" />
           <input 
