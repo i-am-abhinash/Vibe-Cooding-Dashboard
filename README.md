@@ -1,5 +1,13 @@
 # Vibe Coding Dashboard
 
+<p align="center">
+  <img src="./docs/readme-hero.svg" width="100%" alt="Vibe Coding Dashboard — Team projects &amp; monthly progress tracking" />
+</p>
+
+<p align="center">
+  <a href="#overview">Overview</a> &nbsp;·&nbsp; <a href="#prerequisites">Prerequisites</a> &nbsp;·&nbsp; <a href="#getting-started">Getting Started</a> &nbsp;·&nbsp; <a href="#demo-accounts">Demo Accounts</a>
+</p>
+
 **Team project planning and monthly progress tracking.**
 
 ## Overview
