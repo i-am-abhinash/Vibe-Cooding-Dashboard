@@ -1,15 +1,19 @@
-# Vibe Coding Team Dashboard
+# Vibe Coding Dashboard
+
+**Team project planning and monthly progress tracking.**
 
 ## Overview
+
 This is a full-stack dashboard for tracking the Vibe Coding Team's monthly cycle:
 - **Backend:** Node.js, Express, Prisma, SQLite
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS
 
 ## Prerequisites
+
 - Node.js (v18+ recommended)
 - npm
 
-## Setup & Run
+## Getting Started
 
 1. **Install Dependencies**
    ```bash
