@@ -81,19 +81,39 @@ export default function TeamDashboard(){
  const [projects,setProjects]=useState<any[]>([]);
  const [group,setGroup]=useState<any>(null);
  const [error,setError]=useState('');
+ const [lastUpdated,setLastUpdated]=useState<Date|null>(null);
+ const [breakdown,setBreakdown]=useState(false);
+ const inFlight=useRef(false);
  const [period,setPeriod]=useState(0);
  const [range,setRange]=useState(7);
  const [showAll,setShowAll]=useState(false);
  const memberStrip=useRef<HTMLDivElement>(null);
  const scrollMembers=(direction:number)=>{const strip=memberStrip.current;if(strip)strip.scrollBy({left:direction*Math.max(100,strip.clientWidth*.75),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});};
- const load=async()=>{setError('');try{const response=await api.get('/team-dashboard');if(response.data?.error)throw new Error(response.data.error);setData(response.data);const [p,g]=await Promise.allSettled([api.get('/projects'),api.get('/group')]);if(p.status==='fulfilled'&&Array.isArray(p.value.data))setProjects(p.value.data);if(g.status==='fulfilled')setGroup(g.value.data);}catch(e:any){setError(e.response?.data?.error||e.message||'Could not load dashboard');}};
- useEffect(()=>{void load();},[]);
- if(error||!data)return <AppShell><div className="vibe-state glass-panel" role={error?'alert':'status'}>{error?<><h2>Dashboard unavailable</h2><p>{error}</p><button onClick={()=>void load()}>Retry connection</button></>:<p>Loading your team dashboard…</p>}</div></AppShell>;
+ const load=async(signal?:AbortSignal)=>{
+  if(inFlight.current)return;inFlight.current=true;
+  try{
+   const response=await api.get('/team-dashboard',{signal});if(response.data?.error)throw new Error(response.data.error);
+   const [p,g]=await Promise.allSettled([api.get('/projects',{signal}),api.get('/group',{signal})]);
+   if(signal?.aborted)return;
+   setData(response.data);if(p.status==='fulfilled'&&Array.isArray(p.value.data))setProjects(p.value.data);
+   if(g.status==='fulfilled')setGroup(g.value.data);
+   setLastUpdated(new Date());setError(p.status==='rejected'||g.status==='rejected'?'Some details could not refresh. Retrying automatically.':'');
+  }catch(e:any){if(!signal?.aborted)setError(e.response?.data?.error||e.message||'Could not refresh dashboard');}
+  finally{inFlight.current=false;}
+ };
+ useEffect(()=>{
+  const controller=new AbortController();void load(controller.signal);
+  const refresh=()=>{if(document.visibilityState==='visible')void load(controller.signal);};
+  const interval=window.setInterval(refresh,30000);window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh);
+  return()=>{controller.abort();window.clearInterval(interval);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);inFlight.current=false;};
+ },[]);
+ if(!data)return <AppShell><div className="vibe-state glass-panel" role={error?'alert':'status'}>{error?<><h2>Dashboard unavailable</h2><p>{error}</p><button onClick={()=>void load()}>Retry connection</button></>:<p>Loading your team dashboard…</p>}</div></AppShell>;
  const d=data.dashboard||{};
  const members:any[]=Array.isArray(d.membersDetails)?d.membersDetails:[];
  const alerts:any[]=Array.isArray(d.attentionItems)?d.attentionItems:[];
- const progress=cap(d.groupProjectProgress);
- const groupProgress=group?.project?.progressPercentage??(group?Math.round((cap(d.groupRequirementSatisfaction)+cap(d.groupFunctionalityPassRate))/2):null);
+ const progress=cap(d.monthlyTeamProgress??d.groupProjectProgress);
+ const phases:any[]=Array.isArray(d.phaseProgress)?d.phaseProgress:[];
+ const groupProgress=d.groupPhaseProgress??group?.project?.progressPercentage??(group?Math.round((cap(d.groupRequirementSatisfaction)+cap(d.groupFunctionalityPassRate))/2):null);
  const now=new Date();
  const monday=new Date(now);monday.setHours(0,0,0,0);monday.setDate(now.getDate()-((now.getDay()+6)%7)+period*7);
  const dates=Array.from({length:7},(_,i)=>{const date=new Date(monday);date.setDate(monday.getDate()+i);return date;});
@@ -102,6 +122,7 @@ export default function TeamDashboard(){
  const stages=[{label:'Ideation',index:1},{label:'Development',index:2},{label:'Submission',index:4},{label:'Review',index:5}];
  const metrics=[{label:'Team Members',value:d.teamMemberCount??members.length,Icon:Users,path:'/team/members',color:'',foot:'members'},{label:'Total Projects',value:d.individualProjectsExpected??projects.length,Icon:FolderKanban,path:'/team/projects',color:'gold',foot:'projects'},{label:'Attendance',value:cap(d.teamAttendance)+'%',Icon:Activity,path:'/team/members',color:'',foot:'attendance'},{label:'Group Project',value:groupProgress===null?'—':cap(groupProgress)+'%',Icon:Box,path:'/team/group',color:'purple',foot:'group'}];
  return <AppShell cycle={data.cycle}>
+  {breakdown&&<div className="fixed inset-0 z-[150] bg-black/70 flex items-center justify-center p-4" onClick={e=>{if(e.target===e.currentTarget)setBreakdown(false);}}><section role="dialog" aria-modal="true" aria-label="Monthly progress breakdown" className="material-glass rounded-3xl p-6 w-full max-w-lg max-h-[90dvh] overflow-y-auto"><div className="flex justify-between items-center mb-4"><h2 className="text-xl font-semibold">Monthly progress breakdown</h2><button type="button" className="vibe-panel-link" onClick={()=>setBreakdown(false)}>Close</button></div><div className="grid grid-cols-2 gap-3 mb-4"><div className="vibe-task-card"><p className="text-xs text-cinematic-muted">Monthly progress</p><strong className="text-2xl text-cinematic-blue">{progress}%</strong></div><div className="vibe-task-card"><p className="text-xs text-cinematic-muted">Assigned work</p><strong className="text-2xl">{cap(d.assignedWorkProgress)}%</strong></div></div>{phases.map(p=><div className="vibe-task-card mb-3" key={p.key}><div className="flex justify-between mb-2"><strong>{p.label}</strong><span>{p.progress}%</span></div><div className="vibe-progress"><span style={{width:p.progress+'%'}}/></div><p className="text-xs text-cinematic-muted mt-2">{p.published?p.submitted+'/'+p.expected+' submitted · '+p.assigned+' assigned':'Not published yet'} · 20% monthly weight</p></div>)}<p className="text-xs text-cinematic-muted">Each monthly phase contributes 20%. Unpublished slots and unassigned active members contribute zero. Group progress is averaged across published groups.</p><p className="text-xs text-cinematic-muted mt-2">Assigned work is the average of published project records. Repository submission is not the same as verification.</p><button type="button" className="vibe-action mt-4" onClick={()=>void load()}>Refresh now</button></section></div>}
   <div className="vibe-overview">
    <section className="vibe-centre" aria-label="Team progress overview">
     <div className="vibe-calendar glass-panel">
@@ -110,7 +131,7 @@ export default function TeamDashboard(){
     </div>
     <div className="vibe-orb-zone">
       <OrbArt/>
-      <div className="vibe-orb-label"><span>TEAM PROGRESS</span><strong>{progress}<small style={{fontSize:'.55em',color:'inherit'}}>%</small></strong><small>Current monthly cycle</small></div>
+      <div className="vibe-orb-label"><span>TEAM PROGRESS</span><strong>{progress}<small style={{fontSize:'.55em',color:'inherit'}}>%</small></strong><small>Current monthly cycle</small>{phases.length>0&&<button type="button" className="text-xs text-cinematic-blue pointer-events-auto" onClick={()=>setBreakdown(true)}>View breakdown</button>}</div>
       {metrics.map(({label,value,Icon,path,color,foot})=><button key={label} className="vibe-float glass-panel" onClick={()=>navigate(path)}><div className="vibe-float-row"><span className={'vibe-float-icon '+color}><Icon size={26}/></span><div><strong>{value}</strong><small>{label}</small></div></div><div className="vibe-float-foot">{foot==='members'?<>{members.slice(0,4).map(m=><span className="vibe-mini-avatar" key={m.id}>{initials(m.name||'Member')}</span>)}<ChevronRight size={16}/></>:<svg width="39" height="18" viewBox="0 0 39 18" aria-hidden="true">{[5,9,7,13,11,17].map((h,i)=><rect key={i} x={i*6+1} y={18-h} width="4" height={h} rx="1" fill="#69d6ff"/>)}</svg>}</div></button>)}
     </div>
     <div className="vibe-members">
@@ -122,12 +143,12 @@ export default function TeamDashboard(){
      <section className="vibe-panel vibe-timeline">
        <div className="vibe-panel-head"><h2>Project Timeline</h2><button className="vibe-panel-link" onClick={()=>navigate('/team/projects')}>View All <ArrowRight size={14}/></button></div>
        <TimelineWave/>
-       <div className="vibe-stages">{stages.map((s)=>{const count=projects.filter(p=>states.indexOf(p.currentStatus||p.status)>=s.index).length;const done=projects.length>0&&count===projects.length;return <button key={s.label} className="vibe-stage" onClick={()=>navigate('/team/projects')}><i className={done?'done':count>0?'active':''}>{done?<Check size={15}/>:count>0?<Play size={12}/>:<Circle size={10}/>}</i><span>{s.label}</span><small>{count}/{projects.length}</small></button>;})}</div>
+       <div className="vibe-stages">{stages.map((s)=>{const count=projects.filter(p=>p.managedWorkflow?(s.index===1?!!p.name:s.index===2?p.ideaApprovalStatus==='APPROVED'||(!p.ideaApprovalStatus&&p.featuresLocked):s.index===4?!!p.submissionValid:p.verificationStatus==='VERIFIED'):states.indexOf(p.currentStatus||p.status)>=s.index).length;const done=projects.length>0&&count===projects.length;return <button key={s.label} className="vibe-stage" onClick={()=>navigate('/team/projects')}><i className={done?'done':count>0?'active':''}>{done?<Check size={15}/>:count>0?<Play size={12}/>:<Circle size={10}/>}</i><span>{s.label}</span><small>{count}/{projects.length}</small></button>;})}</div>
      </section>
      <section className="vibe-panel vibe-activity">
-       <div className="vibe-panel-head"><div className="flex items-center gap-2"><h2>Team Activity</h2><span className="vibe-live">● Recent</span></div><select className="glass-panel rounded-xl px-2 py-1 text-xs text-white" value={range} aria-label="Activity date range" onChange={e=>setRange(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={14}>Last 14 days</option></select></div>
+       <div className="vibe-panel-head"><div className="flex items-center gap-2"><h2>Team Activity</h2><span className="vibe-live" title={lastUpdated?'Last refreshed '+lastUpdated.toLocaleTimeString():''}>{error?'Refresh delayed':'● Auto refresh'}</span></div><select className="glass-panel rounded-xl px-2 py-1 text-xs text-white" value={range} aria-label="Activity date range" onChange={e=>setRange(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={14}>Last 14 days</option></select></div>
        <div className="vibe-chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={activity} margin={{top:8,right:5,left:-20,bottom:0}}><defs><linearGradient id="activityStroke" x1="0" x2="1"><stop stopColor="#33d4ff"/><stop offset="1" stopColor="#b05cff"/></linearGradient><linearGradient id="activityFill" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#458fff" stopOpacity=".75"/><stop offset=".55" stopColor="#6851f7" stopOpacity=".37"/><stop offset="1" stopColor="#3f50cb" stopOpacity=".02"/></linearGradient></defs><CartesianGrid stroke="#89a7e31a" vertical={false}/><XAxis dataKey="name" stroke="#b6c5e8" tickLine={false} axisLine={false} tick={{fontSize:10}}/><YAxis stroke="#b6c5e8" tickLine={false} axisLine={false} allowDecimals={false} tick={{fontSize:10}}/><Tooltip contentStyle={{background:'#0e192e',border:'1px solid #7fa4e55c',borderRadius:12,color:'#edf4ff'}}/><Area type="monotone" dataKey="value" name="Recent activity records" stroke="url(#activityStroke)" strokeWidth={2.5} fill="url(#activityFill)" activeDot={{r:5,stroke:'#f3fbff',fill:'#41c4ff'}}/></AreaChart></ResponsiveContainer></div>
-       <p className="text-[10px] text-cinematic-muted mt-1">Based on recent activity records returned by the API.</p>
+       <p className="text-[10px] text-cinematic-muted mt-1">{error?error:lastUpdated?'Updated '+lastUpdated.toLocaleTimeString()+' · refreshes every 30s':'Based on recent activity records.'}</p>
      </section>
      <section className="vibe-panel vibe-attention">
        <div className="vibe-panel-head"><div className="vibe-alert-head"><AlertTriangle size={28}/><div><h2>Attention Zone</h2><p>{alerts.length} items need your attention</p></div></div><button className="vibe-panel-link" onClick={()=>setShowAll(!showAll)}>{showAll?'Show Less':'View All'} <ArrowRight size={14}/></button></div>
