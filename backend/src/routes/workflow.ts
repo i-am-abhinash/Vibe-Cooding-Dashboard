@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { db } from '../firebase';
-import { progress } from '../services/workflowProgress';
+import { progress, ideaApproved } from '../services/workflowProgress';
 import { authenticate, AuthRequest } from '../auth';
 
 export const workflowRouter = Router();
@@ -58,7 +58,7 @@ workflowRouter.post('/cycles',handle(async(req,res)=>{
   act.forEach((d:any)=>tx.update(d.ref,{status:'closed',closedAt:stamp()}));
   const cycle={teamId:u.teamId,month:Number(month.slice(5)),year:Number(month.slice(0,4)),status:'active',managedWorkflow:true,deadlines:dates,permissions,individualStartDate:month+'-01',individualEndDate:dates[3],createdAt:stamp(),createdBy:u.id};
   tx.set(cycleRef,cycle);tx.set(guard,{activeCycleId:cycleRef.id,updatedAt:stamp()});
-  for(const member of members)for(let i=0;i<4;i++){const id=cycleRef.id+'_'+member.id+'_'+(i+1);tx.set(collection('projects').doc(id),{teamId:u.teamId,cycleId:cycleRef.id,type:'individual',managedWorkflow:true,slot:i+1,assignmentName:'Project '+String(i+1).padStart(2,'0'),memberId:member.id,memberName:member.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:dates[i],originalDeadline:dates[i],currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',submissionValid:false,createdAt:stamp()});}
+  for(const member of members)for(let i=0;i<4;i++){const id=cycleRef.id+'_'+member.id+'_'+(i+1);tx.set(collection('projects').doc(id),{teamId:u.teamId,cycleId:cycleRef.id,type:'individual',managedWorkflow:true,slot:i+1,assignmentName:'Project '+String(i+1).padStart(2,'0'),memberId:member.id,memberName:member.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:dates[i],originalDeadline:dates[i],currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',ideaApprovalStatus:'DRAFT',submissionValid:false,createdAt:stamp()});}
   audit(tx,u,{id:cycleRef.id,cycleId:cycleRef.id},'CYCLE_CREATED',{memberCount:members.length});return {id:cycleRef.id,assignments:members.length*4};
  });res.status(201).json(result);
 }));
@@ -101,7 +101,7 @@ workflowRouter.post('/slots',handle(async(req,res)=>{
   tx.set(guard,{activeCycleId:cref.id,updatedAt:stamp()});
   for(const member of members){
    const id=cref.id+'_'+member.id+'_'+slot;
-   tx.create(collection('projects').doc(id),{teamId:u.teamId,cycleId:cref.id,type:'individual',managedWorkflow:true,slot,assignmentName:'Project '+String(slot).padStart(2,'0'),memberId:member.id,memberName:member.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:due,originalDeadline:due,currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',submissionValid:false,createdAt:stamp(),createdBy:u.id});
+   tx.create(collection('projects').doc(id),{teamId:u.teamId,cycleId:cref.id,type:'individual',managedWorkflow:true,slot,assignmentName:'Project '+String(slot).padStart(2,'0'),memberId:member.id,memberName:member.data().name||'Member',name:'',domain:'',description:'',features:[],featuresLocked:false,permissions,deadline:due,originalDeadline:due,currentStatus:'IDEA',progressPercentage:0,verificationStatus:'DRAFT',ideaApprovalStatus:'DRAFT',submissionValid:false,createdAt:stamp(),createdBy:u.id});
   }
   audit(tx,u,{id:cref.id,cycleId:cref.id},'SLOT_CREATED',{slot,deadline:due,memberCount:members.length});
   return {id:cref.id,slot,assignments:members.length};
@@ -160,21 +160,31 @@ workflowRouter.post('/projects/:id/action',handle(async(req,res)=>{
     const raw=b.features as any[];const seen=new Set<string>();
     next.features=incoming.map((f:any,i:number)=>{const key=raw[i].id;if(!key){ensure(first||perms.addFeatures,'Adding features is disabled',403);return f;}const prior=old.get(key) as any;ensure(prior&&!seen.has(key),'Invalid feature identifier');seen.add(key);ensure(perms.editFeatures||f.title===prior.title&&f.description===prior.description,'Editing features is disabled',403);return {...prior,title:f.title,description:f.description,...(f.title!==prior.title||f.description!==prior.description?{status:'NOT_STARTED',reviewNote:'Feature details changed; implementation must be updated'}:{})};});
     ensure(first||perms.deleteFeatures||fs.every((f:any)=>seen.has(f.id)),'Deleting features is disabled',403);
-    Object.assign(next,{name,title:name,domain,description,expectedOutcome:description,verificationStatus:'DRAFT'});if(b.finalize===true){next.featuresLocked=true;next.verificationStatus='IN_PROGRESS';}break;
+    Object.assign(next,{name,title:name,domain,description,expectedOutcome:description,verificationStatus:'DRAFT',ideaApprovalStatus:p.ideaApprovalStatus==='CHANGES_REQUESTED'||p.ideaApprovalStatus==='REJECTED'?p.ideaApprovalStatus:'DRAFT'});if(b.finalize===true){next.featuresLocked=true;next.ideaApprovalStatus='PENDING';next.ideaSubmittedAt=stamp();next.verificationStatus='DRAFT';}break;
+   }
+   case 'idea_review':{
+    ensure(lead&&!group,'Only lead or co-lead may review individual ideas',403);
+    ensure(p.ideaApprovalStatus==='PENDING'&&p.featuresLocked&&fs.length>0,'Only a submitted idea can be reviewed',409);
+    ensure(['APPROVED','CHANGES_REQUESTED','REJECTED'].includes(b.decision),'Invalid idea review decision');
+    const note=b.decision==='APPROVED'?String(b.note||'').slice(0,1000):text(b.note,'Reason for decision',1000);
+    Object.assign(next,{ideaApprovalStatus:b.decision,ideaReviewNote:note,ideaReviewedAt:stamp(),ideaReviewedBy:u.id});
+    if(b.decision==='APPROVED'){next.featuresLocked=true;next.verificationStatus='IN_PROGRESS';}
+    else{next.featuresLocked=false;invalidate();next.verificationStatus='DRAFT';}
+    break;
    }
    case 'unlock_plan':{
     ensure(lead&&!group,'Only lead or co-lead may reopen individual planning',403);
-    ensure(p.featuresLocked,'Planning is already open',409);const reason=text(b.note,'Reason for reopening planning',500);
-    next.featuresLocked=false;invalidate();next.verificationStatus='DRAFT';next.planReopenedReason=reason;break;
+    ensure(p.featuresLocked&&ideaApproved(p),'Only approved planning may be reopened; use idea review for pending plans',409);const reason=text(b.note,'Reason for reopening planning',500);
+    next.featuresLocked=false;invalidate();next.verificationStatus='DRAFT';next.ideaApprovalStatus='CHANGES_REQUESTED';next.ideaReviewNote=reason;next.planReopenedReason=reason;break;
    }
    case 'feature_status':{
-    const f=feature();ensure(p.featuresLocked,'Finalize features first',409);ensure(group?u.role==='member'&&f.assignee===u.id:own,'Only the assigned member may update this feature',403);
+    const f=feature();ensure(p.featuresLocked&&ideaApproved(p),'Wait for idea approval before updating features',409);ensure(group?u.role==='member'&&f.assignee===u.id:own,'Only the assigned member may update this feature',403);
     ensure(['NOT_STARTED','IN_PROGRESS','IMPLEMENTED'].includes(b.status),'Invalid feature status');
     ensure(!['VERIFIED'].includes(f.status)&&p.verificationStatus!=='VERIFIED','Verified features must be reopened by a leader',409);ensure(!p.submissionValid,'Leader must reopen a submitted project before edits',409);
     f.status=b.status;f.updatedAt=stamp();invalidate();if(fs.some((x:any)=>x.status==='REOPENED'))next.verificationStatus='CHANGES_REQUESTED';break;
    }
    case 'feature_review':{
-    ensure(lead,'Lead/co-lead only',403);const f=feature();ensure(p.featuresLocked,'Project is not finalized',409);ensure(['VERIFIED','REOPENED'].includes(b.status),'Invalid review decision');ensure(b.status==='VERIFIED'?f.status==='IMPLEMENTED':['IMPLEMENTED','VERIFIED'].includes(f.status),'Only implemented or verified features may be reviewed',409);
+    ensure(lead,'Lead/co-lead only',403);const f=feature();ensure(p.featuresLocked&&ideaApproved(p),'Project idea must be approved first',409);ensure(['VERIFIED','REOPENED'].includes(b.status),'Invalid review decision');ensure(b.status==='VERIFIED'?f.status==='IMPLEMENTED':['IMPLEMENTED','VERIFIED'].includes(f.status),'Only implemented or verified features may be reviewed',409);
     f.reviewNote=b.status==='REOPENED'?text(b.note,'Modification reason',1000):String(b.note||'').slice(0,1000);f.status=b.status;f.reviewedBy=u.id;f.reviewedAt=stamp();if(b.status==='REOPENED'){invalidate();next.verificationStatus='CHANGES_REQUESTED';}break;
    }
    case 'edit_group_feature':{
@@ -183,11 +193,11 @@ workflowRouter.post('/projects/:id/action',handle(async(req,res)=>{
     if(f.title!==title||f.description!==desc||f.assignee!==assignee){Object.assign(f,{title,description:desc,assignee,status:'NOT_STARTED',reviewNote:'Requirement or assignment modified by lead'});invalidate();}break;
    }
    case 'submit':{
-    ensure(group?lead:own,'Only project owner may submit; group submissions require lead/co-lead',403);ensure(p.featuresLocked&&fs.length&&fs.every((f:any)=>['IMPLEMENTED','VERIFIED'].includes(f.status)),'Implement all features before repository submission',409);
+    ensure(group?lead:own,'Only project owner may submit; group submissions require lead/co-lead',403);ensure(p.featuresLocked&&ideaApproved(p)&&fs.length&&fs.every((f:any)=>['IMPLEMENTED','VERIFIED'].includes(f.status)),'Implement all features before repository submission',409);
     ensure(!p.submissionValid,'Project already submitted; request a reopening to revise',409);next.githubUrl=repoUrl(b.githubUrl);next.submissionValid=true;next.submittedAt=stamp();next.submissionDate=next.submittedAt;next.submissionTiming=next.submittedAt<=p.deadline?'ON_TIME':'LATE';next.verificationStatus='SUBMITTED';break;
    }
    case 'verify':{
-    ensure(lead,'Lead/co-lead only',403);ensure(p.submissionValid&&p.githubUrl&&fs.length&&fs.every((f:any)=>['IMPLEMENTED','VERIFIED'].includes(f.status)),'Submit all features and repository before verification',409);
+    ensure(lead,'Lead/co-lead only',403);ensure(ideaApproved(p)&&p.submissionValid&&p.githubUrl&&fs.length&&fs.every((f:any)=>['IMPLEMENTED','VERIFIED'].includes(f.status)),'Submit all features and repository before verification',409);
     fs.forEach((f:any)=>{f.status='VERIFIED';f.reviewedBy=u.id;f.reviewedAt=stamp();});next.verificationStatus='VERIFIED';next.completedAt=stamp();break;
    }
    case 'deadline':{
@@ -199,6 +209,6 @@ workflowRouter.post('/projects/:id/action',handle(async(req,res)=>{
    default:fail('Unknown workflow action');
   }
   Object.assign(next,progress(next),{updatedAt:stamp()});if(group)next.currentPhase=next.currentStatus==='COMPLETED'?'COMPLETED':next.currentStatus==='VERIFICATION'?'REVIEW':'DEVELOPMENT';
-  const {id:ignored,...write}=next;tx.set(ref,write);audit(tx,u,p,action.toUpperCase(),{featureId:b.featureId||'',note:typeof b.note==='string'?b.note.slice(0,1000):''});return next;
+  const {id:ignored,...write}=next;tx.set(ref,write);audit(tx,u,p,action.toUpperCase(),{featureId:b.featureId||'',note:typeof b.note==='string'?b.note.slice(0,1000):'',decision:action==='idea_review'?b.decision:''});return next;
  });res.json(result);
 }));
