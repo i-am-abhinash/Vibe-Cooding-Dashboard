@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, ChevronLeft, ChevronRight, Users, FolderKanban, AlertTriangle, Check, Play, Circle, Box, GitPullRequest, UserRound, Activity } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
@@ -83,14 +84,14 @@ export default function TeamDashboard(){
  const [error,setError]=useState('');
  const [lastUpdated,setLastUpdated]=useState<Date|null>(null);
  const [breakdown,setBreakdown]=useState(false);
- const inFlight=useRef(false);
+ const inFlight=useRef<symbol|null>(null);
  const [period,setPeriod]=useState(0);
  const [range,setRange]=useState(7);
  const [showAll,setShowAll]=useState(false);
  const memberStrip=useRef<HTMLDivElement>(null);
  const scrollMembers=(direction:number)=>{const strip=memberStrip.current;if(strip)strip.scrollBy({left:direction*Math.max(100,strip.clientWidth*.75),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});};
  const load=async(signal?:AbortSignal)=>{
-  if(inFlight.current)return;inFlight.current=true;
+  if(inFlight.current)return;const request=Symbol();inFlight.current=request;
   try{
    const response=await api.get('/team-dashboard',{signal});if(response.data?.error)throw new Error(response.data.error);
    const [p,g]=await Promise.allSettled([api.get('/projects',{signal}),api.get('/group',{signal})]);
@@ -99,13 +100,13 @@ export default function TeamDashboard(){
    if(g.status==='fulfilled')setGroup(g.value.data);
    setLastUpdated(new Date());setError(p.status==='rejected'||g.status==='rejected'?'Some details could not refresh. Retrying automatically.':'');
   }catch(e:any){if(!signal?.aborted)setError(e.response?.data?.error||e.message||'Could not refresh dashboard');}
-  finally{inFlight.current=false;}
+  finally{if(inFlight.current===request)inFlight.current=null;}
  };
  useEffect(()=>{
   const controller=new AbortController();void load(controller.signal);
   const refresh=()=>{if(document.visibilityState==='visible')void load(controller.signal);};
   const interval=window.setInterval(refresh,30000);window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh);
-  return()=>{controller.abort();window.clearInterval(interval);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);inFlight.current=false;};
+  return()=>{controller.abort();window.clearInterval(interval);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);inFlight.current=null;};
  },[]);
  if(!data)return <AppShell><div className="vibe-state glass-panel" role={error?'alert':'status'}>{error?<><h2>Dashboard unavailable</h2><p>{error}</p><button onClick={()=>void load()}>Retry connection</button></>:<p>Loading your team dashboard…</p>}</div></AppShell>;
  const d=data.dashboard||{};
@@ -122,7 +123,7 @@ export default function TeamDashboard(){
  const stages=[{label:'Ideation',index:1},{label:'Development',index:2},{label:'Submission',index:4},{label:'Review',index:5}];
  const metrics=[{label:'Team Members',value:d.teamMemberCount??members.length,Icon:Users,path:'/team/members',color:'',foot:'members'},{label:'Total Projects',value:d.individualProjectsExpected??projects.length,Icon:FolderKanban,path:'/team/projects',color:'gold',foot:'projects'},{label:'Attendance',value:cap(d.teamAttendance)+'%',Icon:Activity,path:'/team/members',color:'',foot:'attendance'},{label:'Group Project',value:groupProgress===null?'—':cap(groupProgress)+'%',Icon:Box,path:'/team/group',color:'purple',foot:'group'}];
  return <AppShell cycle={data.cycle}>
-  {breakdown&&<div className="fixed inset-0 z-[150] bg-black/70 flex items-center justify-center p-4" onClick={e=>{if(e.target===e.currentTarget)setBreakdown(false);}}><section role="dialog" aria-modal="true" aria-label="Monthly progress breakdown" className="material-glass rounded-3xl p-6 w-full max-w-lg max-h-[90dvh] overflow-y-auto"><div className="flex justify-between items-center mb-4"><h2 className="text-xl font-semibold">Monthly progress breakdown</h2><button type="button" className="vibe-panel-link" onClick={()=>setBreakdown(false)}>Close</button></div><div className="grid grid-cols-2 gap-3 mb-4"><div className="vibe-task-card"><p className="text-xs text-cinematic-muted">Monthly progress</p><strong className="text-2xl text-cinematic-blue">{progress}%</strong></div><div className="vibe-task-card"><p className="text-xs text-cinematic-muted">Assigned work</p><strong className="text-2xl">{cap(d.assignedWorkProgress)}%</strong></div></div>{phases.map(p=><div className="vibe-task-card mb-3" key={p.key}><div className="flex justify-between mb-2"><strong>{p.label}</strong><span>{p.progress}%</span></div><div className="vibe-progress"><span style={{width:p.progress+'%'}}/></div><p className="text-xs text-cinematic-muted mt-2">{p.published?p.submitted+'/'+p.expected+' submitted · '+p.assigned+' assigned':'Not published yet'} · 20% monthly weight</p></div>)}<p className="text-xs text-cinematic-muted">Each monthly phase contributes 20%. Unpublished slots and unassigned active members contribute zero. Group progress is averaged across published groups.</p><p className="text-xs text-cinematic-muted mt-2">Assigned work is the average of published project records. Repository submission is not the same as verification.</p><button type="button" className="vibe-action mt-4" onClick={()=>void load()}>Refresh now</button></section></div>}
+  {breakdown&&createPortal(<div className="fixed inset-0 z-[150] bg-black/70 flex items-center justify-center p-4" onClick={e=>{if(e.target===e.currentTarget)setBreakdown(false);}}><section role="dialog" aria-modal="true" aria-label="Monthly progress breakdown" className="material-glass rounded-3xl p-6 w-full max-w-lg max-h-[90dvh] overflow-y-auto"><div className="flex justify-between items-center mb-4"><h2 className="text-xl font-semibold">Monthly progress breakdown</h2><button type="button" className="vibe-panel-link" onClick={()=>setBreakdown(false)}>Close</button></div><div className="grid grid-cols-2 gap-3 mb-4"><div className="vibe-task-card"><p className="text-xs text-cinematic-muted">Monthly progress</p><strong className="text-2xl text-cinematic-blue">{progress}%</strong></div><div className="vibe-task-card"><p className="text-xs text-cinematic-muted">Assigned work</p><strong className="text-2xl">{cap(d.assignedWorkProgress)}%</strong></div></div>{phases.map(p=><div className="vibe-task-card mb-3" key={p.key}><div className="flex justify-between mb-2"><strong>{p.label}</strong><span>{p.progress}%</span></div><div className="vibe-progress"><span style={{width:p.progress+'%'}}/></div><p className="text-xs text-cinematic-muted mt-2">{p.published?p.submitted+'/'+p.expected+' submitted · '+p.assigned+' assigned':'Not published yet'} · 20% monthly weight</p></div>)}<p className="text-xs text-cinematic-muted">Each monthly phase contributes 20%. Unpublished slots and unassigned active members contribute zero. Group progress is averaged across published groups.</p><p className="text-xs text-cinematic-muted mt-2">Assigned work is the average of published project records. Repository submission is not the same as verification.</p>{d.pendingIdeaCount>0&&<button className="vibe-panel-link mt-3" onClick={()=>navigate('/team/reviews')}>{d.pendingIdeaCount} ideas awaiting approval <ArrowRight size={14}/></button>}<button type="button" className="vibe-action mt-4" onClick={()=>void load()}>Refresh now</button></section></div>,document.body)}
   <div className="vibe-overview">
    <section className="vibe-centre" aria-label="Team progress overview">
     <div className="vibe-calendar glass-panel">
