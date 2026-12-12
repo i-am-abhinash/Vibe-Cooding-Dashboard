@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test src/services/workflowProgress.test.ts",
+    "test": "tsx --test src/services/workflowProgress.test.ts src/services/monthlyProgress.test.ts",
     "dev": "tsx watch src/index.ts",
     "seed": "tsx src/seed.ts",
     "reset:projects": "tsx src/resetProjectData.ts",
