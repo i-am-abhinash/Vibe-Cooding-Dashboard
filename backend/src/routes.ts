@@ -15,6 +15,7 @@ import { workflowRouter } from './routes/workflow';
 import { progressReportsRouter } from './routes/progressReports';
 import { calculateManagedParticipation } from './services/participationEvaluator';
 import { calculateMemberGrowth } from './services/growthEvaluator';
+import { monthlyProgress } from './services/monthlyProgress';
 const router = express.Router();
 router.use('/workflow', workflowRouter);
 router.use('/reports', progressReportsRouter);
@@ -64,6 +65,7 @@ async function getDocs(query: any) {
 }
 
 router.get('/team-dashboard', authenticate, requireRole(['team_lead', 'co_lead', 'admin']), async (req: AuthRequest, res) => {
+  res.set('Cache-Control','no-store');
   const cycleSnap = await db.collection('vibe_monthlyCycles').where('teamId', '==', req.user.teamId).where('status', '==', 'active').get();
   const cycle = cycleSnap.empty ? null : { id: cycleSnap.docs[0].id, ...cycleSnap.docs[0].data() } as any;
 
@@ -83,6 +85,8 @@ router.get('/team-dashboard', authenticate, requireRole(['team_lead', 'co_lead',
       individualProjectsCompleted: 0,
       individualProjectCompletionRate: 0,
       groupProjectProgress: 0,
+      ...monthlyProgress(memberIds,[],[]),
+      pendingIdeaCount: 0,
       groupProjectsProgress: 0,
       groupProjectCount: 0,
       groupRequirementSatisfaction: 0,
@@ -173,10 +177,13 @@ router.get('/team-dashboard', authenticate, requireRole(['team_lead', 'co_lead',
     const managedIndividuals=individualProjects.filter(p=>p.managedWorkflow);
     const average=(rows:any[])=>rows.length?Math.round(rows.reduce((s,p)=>s+(Number(p.progressPercentage)||0),0)/rows.length):0;
     const gp=average(managedGroups);const ip=average(managedIndividuals);
+    const monthly=monthlyProgress(members.map(m=>m.id),managedIndividuals,managedGroups,cycle.deadlines);
+    const pendingIdeas=managedIndividuals.filter(p=>p.ideaApprovalStatus==='PENDING');
+    const ideaAlerts=pendingIdeas.map(p=>({type:'IDEA_APPROVAL',severity:'MEDIUM',projectId:p.id,memberId:p.memberId,title:(p.name||p.assignmentName)+' — idea approval',description:(p.memberName||'Member')+' is awaiting approval.'}));
     const alerts=[...managedIndividuals,...managedGroups].filter(p=>p.deadline&&new Date(p.deadline)<new Date()&&p.progressPercentage<100).map(p=>({type:'OVERDUE_PROJECT',severity:'HIGH',projectId:p.id,memberId:p.memberId,title:(p.name||p.assignmentName||p.groupName)+' overdue',description:'Submission deadline has passed.'}));
     const reopened=[...managedIndividuals,...managedGroups].flatMap(p=>(p.features||[]).filter((f:any)=>f.status==='REOPENED').map((f:any)=>({type:'FEATURE_REOPENED',severity:'HIGH',projectId:p.id,memberId:p.memberId,title:f.title,description:f.reviewNote||'Modification required'})));
     const memberDetails=members.map(m=>{const part=calculateManagedParticipation(m.id,managedGroups);const growth=calculateMemberGrowth(m.id,cycle.id,managedIndividuals.filter(p=>p.memberId===m.id),part,attendance.filter(a=>a.memberId===m.id),mods.filter(mod=>mod.assignedTo===m.id));return {...m,growth,participation:part};});
-    Object.assign(dashboardData,{membersDetails:memberDetails,activeParticipants:memberDetails.filter(m=>m.participation.active).length,inactiveParticipants:memberDetails.filter(m=>!m.participation.active).length,membersOnTrack:memberDetails.filter(m=>['On Track','Completed'].includes(m.growth.status)).length,membersNeedingAttention:memberDetails.filter(m=>m.growth.status==='Needs Attention').length,individualProjectsExpected:managedIndividuals.length,individualProjectsCompleted:managedIndividuals.filter(p=>p.progressPercentage===100).length,individualProjectCompletionRate:ip,groupProjectProgress:managedGroups.length?Math.round(ip*.4+gp*.6):ip,groupProjectsProgress:gp,groupProjectCount:managedGroups.length,attentionItems:[...alerts,...reopened],recentActivity:activities.filter(a=>a.cycleId===cycle.id||projectIds.includes(a.projectId)).sort((a,b)=>String(b.timestamp).localeCompare(String(a.timestamp))).slice(0,200)});
+    Object.assign(dashboardData,{...monthly,pendingIdeaCount:pendingIdeas.length,membersDetails:memberDetails,activeParticipants:memberDetails.filter(m=>m.participation.active).length,inactiveParticipants:memberDetails.filter(m=>!m.participation.active).length,membersOnTrack:memberDetails.filter(m=>['On Track','Completed'].includes(m.growth.status)).length,membersNeedingAttention:memberDetails.filter(m=>m.growth.status==='Needs Attention').length,individualProjectsExpected:managedIndividuals.length,individualProjectsCompleted:managedIndividuals.filter(p=>p.progressPercentage===100).length,individualProjectCompletionRate:ip,groupProjectProgress:monthly.monthlyTeamProgress,groupProjectsProgress:gp,groupProjectCount:managedGroups.length,attentionItems:[...ideaAlerts,...alerts,...reopened],recentActivity:activities.filter(a=>a.cycleId===cycle.id||projectIds.includes(a.projectId)).sort((a,b)=>String(b.timestamp).localeCompare(String(a.timestamp))).slice(0,200)});
   }
   res.json({ cycle, dashboard: dashboardData });
 });
